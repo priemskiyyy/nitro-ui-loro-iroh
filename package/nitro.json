@@ -1,0 +1,12 @@
+{
+  "environment": "bare",
+  "cxxNamespace": ["loroiroh"],
+  "apple": {
+    "moduleName": "LoroIroh"
+  },
+  "android": {
+    "namespace": ["loroiroh"],
+    "cxxLibName": "LoroIroh"
+  },
+  "ignorePaths": ["**/node_modules", "**/.build", "**/.swiftpm"]
+}
