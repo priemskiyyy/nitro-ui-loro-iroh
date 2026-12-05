@@ -9,4 +9,6 @@
 //! the text it shows, and remote edits reach it as exact splices when the UI pulls them.
 
 mod document;
+mod link;
+mod peer;
 mod wire;
