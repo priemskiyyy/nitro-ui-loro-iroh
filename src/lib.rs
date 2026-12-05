@@ -7,3 +7,5 @@
 //! The document has two replicas. The network's lives on the peer's own threads, which merge remote edits into it and
 //! send from it. The UI's changes only on the thread that calls in, so the indices a text field gives always match
 //! the text it shows, and remote edits reach it as exact splices when the UI pulls them.
+
+mod document;
