@@ -1,0 +1,4 @@
+module LoroIrohCore {
+  header "loro_iroh_core.h"
+  export *
+}

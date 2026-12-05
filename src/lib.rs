@@ -8,7 +8,10 @@
 //! send from it. The UI's changes only on the thread that calls in, so the indices a text field gives always match
 //! the text it shows, and remote edits reach it as exact splices when the UI pulls them.
 
+mod abi;
 mod document;
 mod link;
 mod peer;
 mod wire;
+
+pub use abi::*;
