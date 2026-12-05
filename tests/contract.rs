@@ -364,3 +364,137 @@ fn texts_with_different_names_are_edited_and_spliced_apart() {
     );
     assert_eq!(pulled["values"][NOTE], "milk");
 }
+
+#[test]
+fn a_peer_told_the_network_changed_keeps_its_links_and_syncs() {
+    let (first, second) = linked_pair();
+
+    // SAFETY: the peer is live.
+    unsafe { loro_iroh_peer_network_changed(first.0) };
+    assert!(first.splice(0, 0, "still here"));
+    wait_until("the edit arrives", || second.note() == "still here");
+}
+
+#[test]
+fn edits_made_while_offline_merge_with_none_lost_and_none_twice() {
+    let (first, second) = linked_pair();
+    assert!(first.splice(0, 0, "base"));
+    let card = first.add_entry(r#"{"x":0,"y":0,"label":"🌵"}"#);
+    wait_until_pulled(&second, "base");
+    wait_until("the card arrives", || second.cards().get(&card).is_some());
+
+    first.set_online(false);
+    wait_until("both see the link go", || {
+        first.link_count() == 0 && second.link_count() == 0
+    });
+    assert!(first.splice(4, 0, " first"));
+    assert_ne!(first.add_entry(r#"{"x":0.5,"y":0.5,"label":"🍋"}"#), "");
+    assert!(second.splice(0, 0, "second "));
+    assert!(second.set_entry(&card, r#"{"x":0.4,"y":0.5,"label":"🌵"}"#));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(second.note(), "second base", "nothing crosses while offline");
+
+    first.set_online(true);
+    wait_until("both link again", || {
+        first.link_count() == 1 && second.link_count() == 1
+    });
+    wait_until("both notes merge", || {
+        first.note() == "second base first" && second.note() == first.note()
+    });
+    wait_until("both boards merge", || first.cards() == second.cards());
+    let cards = first.cards();
+    assert_eq!(cards.as_object().unwrap().len(), 2);
+    assert_eq!(cards[&card]["x"], 0.4);
+}
+
+#[test]
+fn typing_at_the_same_place_while_apart_keeps_both_words() {
+    let (first, second) = linked_pair();
+    assert!(first.splice(0, 0, "[]"));
+    wait_until_pulled(&second, "[]");
+
+    first.set_online(false);
+    wait_until("the link goes", || second.link_count() == 0);
+    assert!(first.splice(1, 0, "cat"));
+    assert!(second.splice(1, 0, "dog"));
+    first.set_online(true);
+
+    wait_until("both notes merge", || {
+        first.note() == second.note() && first.note().len() == 8
+    });
+    let note = first.note();
+    assert!(
+        note == "[catdog]" || note == "[dogcat]",
+        "each word once, neither split: {note}"
+    );
+}
+
+#[test]
+fn a_peer_that_only_one_side_heard_of_still_links() {
+    let first = Peer::new();
+    let second = Peer::new();
+    second.hear_of(&first);
+    first.hear_of(&second);
+    let third = Peer::new();
+    third.hear_of(&first);
+
+    wait_until("the third peer links to the first", || third.link_count() == 1);
+    assert!(third.splice(0, 0, "Hi"));
+    wait_until("the edit reaches the first peer", || first.note() == "Hi");
+    wait_until("and through it the second", || second.note() == "Hi");
+}
+
+#[test]
+fn a_remote_that_does_not_parse_is_refused() {
+    let peer = Peer::new();
+    let other = Peer::new();
+    let id = other.id();
+
+    assert!(!peer.add_remote("not an id", "127.0.0.1:1"));
+    assert!(!peer.add_remote(&id, ""));
+    assert!(!peer.add_remote(&id, "127.0.0.1"));
+    assert!(!peer.add_remote(&id, &vec!["127.0.0.1:1"; 17].join(",")));
+    assert!(peer.add_remote(&id, &vec!["127.0.0.1:1"; 16].join(",")));
+}
+
+#[test]
+fn a_peer_told_about_itself_does_not_link_to_itself() {
+    let peer = Peer::new();
+
+    peer.hear_of(&peer);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(peer.link_count(), 0);
+}
+
+#[test]
+fn positions_count_utf16_code_units() {
+    let peer = Peer::new();
+
+    assert!(peer.splice(0, 0, "a👋b"));
+    // The wave is two code units, so `b` is at 3.
+    assert!(peer.splice(3, 1, "c"));
+    assert_eq!(peer.note(), "a👋c");
+    assert!(!peer.splice(2, 1, "x"), "half a wave can't be deleted");
+    assert!(!peer.splice(5, 0, "x"), "nothing past the end");
+    assert_eq!(peer.note(), "a👋c");
+}
+
+#[test]
+#[ignore = "a measurement, not a check: cargo test --release -- --ignored --nocapture"]
+fn an_edit_crosses_loopback_in_well_under_a_millisecond() {
+    let (first, second) = linked_pair();
+    let mut times: Vec<Duration> = (0..200)
+        .map(|count| {
+            let text = format!("{count} ");
+            let expected = first.note() + &text;
+            assert!(first.splice(first.note().encode_utf16().count(), 0, &text));
+            wait_until("the edit arrives", || second.note() == expected)
+        })
+        .collect();
+    times.sort();
+    println!(
+        "edit to arrival over loopback: median {:?}, 95th percentile {:?}",
+        times[times.len() / 2],
+        times[times.len() * 95 / 100]
+    );
+}
