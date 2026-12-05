@@ -192,6 +192,204 @@ impl Shared {
     }
 }
 
+/// The document and the endpoint that shares it, on a runtime of their own, so that networking and merging stay off
+/// the threads that call in. The UI has a replica of its own, which only it changes.
+pub(crate) struct Peer {
+    runtime: Runtime,
+    shared: Arc<Shared>,
+    replica: Mutex<Replica>,
+    /// A task for each remote peer, which keeps a link to it up.
+    dialers: Mutex<HashMap<EndpointId, Dialer>>,
+}
+
+struct Dialer {
+    address: watch::Sender<EndpointAddr>,
+    // Kept so that closing the peer is what stops it, not dropping the map's entry.
+    _task: JoinHandle<()>,
+}
+
+impl Peer {
+    pub(crate) fn new(listener: Listener) -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("loro-iroh")
+            .enable_all()
+            .build()?;
+        let endpoint = runtime.block_on(bind())?;
+        let shared = Arc::new(Shared {
+            doc: LoroDoc::new(),
+            endpoint,
+            changes: watch::channel(0).0,
+            links_changed: watch::channel(0).0,
+            online: watch::channel(true).0,
+            links: Mutex::default(),
+            listener,
+        });
+        let (local_updates, receiver) = mpsc::unbounded_channel();
+        let replica = Replica::new(move |update| {
+            // The receiver lives as long as the runtime, which outlives the replica.
+            let _ = local_updates.send(update);
+        });
+        runtime.spawn(merge_local_updates(Arc::clone(&shared), receiver));
+        runtime.spawn(link::accept(Arc::clone(&shared)));
+        runtime.spawn(watch_addresses(Arc::clone(&shared)));
+        Ok(Self {
+            runtime,
+            shared,
+            replica: Mutex::new(replica),
+            dialers: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn id(&self) -> EndpointId {
+        self.shared.endpoint.id()
+    }
+
+    /// The UI's replica, for an edit or a pull.
+    pub(crate) fn replica(&self) -> MutexGuard<'_, Replica> {
+        lock(&self.replica)
+    }
+
+    /// Brings remote edits into the UI's replica, and describes it as JSON.
+    pub(crate) fn pull(&self) -> Result<String, loro::LoroError> {
+        self.replica().pull(&self.shared.doc)
+    }
+
+    /// The UDP port the endpoint listens on, over IPv4.
+    pub(crate) fn port(&self) -> u16 {
+        self.shared
+            .endpoint
+            .bound_sockets()
+            .iter()
+            .find(|address| address.is_ipv4())
+            .map_or(0, SocketAddr::port)
+    }
+
+    /// The addresses others can reach this peer at, comma-separated, IPv4 first, short enough for a TXT record.
+    /// Loopback and link-local addresses reach no other phone, so they're left out.
+    pub(crate) fn advertised_addresses(&self) -> String {
+        let mut addresses: Vec<SocketAddr> = self
+            .shared
+            .endpoint
+            .addr()
+            .ip_addrs()
+            .copied()
+            .filter(is_reachable_from_elsewhere)
+            .collect();
+        addresses.sort_by_key(SocketAddr::is_ipv6);
+        let mut advertised = String::new();
+        for address in addresses {
+            let entry = address.to_string();
+            let separator = usize::from(!advertised.is_empty());
+            if advertised.len() + separator + entry.len() > MAX_ADVERTISED_LENGTH {
+                break;
+            }
+            if separator == 1 {
+                advertised.push(',');
+            }
+            advertised.push_str(&entry);
+        }
+        advertised
+    }
+
+    /// Keeps a link to the peer at `address` up from now on. Hearing of a peer again updates where to dial it.
+    pub(crate) fn add_remote(&self, address: EndpointAddr) {
+        if address.id == self.id() {
+            return;
+        }
+        let mut dialers = lock(&self.dialers);
+        if let Some(dialer) = dialers.get(&address.id) {
+            dialer.address.send_replace(address);
+            return;
+        }
+        let id = address.id;
+        let (sender, receiver) = watch::channel(address);
+        let task = self
+            .runtime
+            .spawn(link::keep_linked(Arc::clone(&self.shared), receiver));
+        dialers.insert(
+            id,
+            Dialer {
+                address: sender,
+                _task: task,
+            },
+        );
+    }
+
+    pub(crate) fn set_online(&self, is_online: bool) {
+        self.shared.set_online(is_online);
+    }
+
+    /// Has the endpoint check its sockets and addresses, on the runtime, without waiting for it.
+    pub(crate) fn network_changed(&self) {
+        let shared = Arc::clone(&self.shared);
+        self.runtime
+            .spawn(async move { shared.endpoint.network_change().await });
+    }
+
+    pub(crate) fn link_count(&self) -> usize {
+        lock(&self.shared.links).len()
+    }
+
+    /// Closes every link, telling the other peers at once rather than leaving them to time out, then stops the
+    /// runtime. The listener isn't called once this returns.
+    pub(crate) fn close(self) {
+        let Self {
+            runtime,
+            shared,
+            replica,
+            dialers,
+        } = self;
+        runtime.block_on(shared.endpoint.close());
+        drop(replica);
+        drop(dialers);
+        drop(shared);
+        runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
+    }
+}
+
+async fn bind() -> io::Result<Endpoint> {
+    let idle_timeout = IdleTimeout::try_from(IDLE_TIMEOUT).map_err(io::Error::other)?;
+    let transport = QuicTransportConfig::builder()
+        .keep_alive_interval(KEEP_ALIVE_INTERVAL)
+        .max_idle_timeout(Some(idle_timeout))
+        .build();
+    // The minimal preset sets only the TLS provider: no relays and no address lookup, so nothing leaves the local
+    // network.
+    Endpoint::builder(presets::Minimal)
+        .alpns(vec![ALPN.to_vec()])
+        .transport_config(transport)
+        .bind()
+        .await
+        .map_err(io::Error::other)
+}
+
+/// Merges the UI's edits into the network's replica, in the order they were made, off the UI's thread.
+async fn merge_local_updates(shared: Arc<Shared>, mut receiver: mpsc::UnboundedReceiver<Vec<u8>>) {
+    while let Some(update) = receiver.recv().await {
+        shared.merge_local(&update);
+    }
+}
+
+/// Tells the listener whenever the endpoint's addresses change, as they do when a phone joins another network.
+async fn watch_addresses(shared: Arc<Shared>) {
+    let mut watcher = shared.endpoint.watch_addr();
+    while watcher.updated().await.is_ok() {
+        shared.listener.tell(LoroIrohEvent::Addresses);
+    }
+}
+
+fn is_reachable_from_elsewhere(address: &SocketAddr) -> bool {
+    let ip = address.ip();
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    match ip {
+        std::net::IpAddr::V4(ip) => !ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => !ip.is_unicast_link_local(),
+    }
+}
+
 /// Locks a mutex, carrying on if a thread panicked while holding it: nothing here is left half-changed by a panic.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
