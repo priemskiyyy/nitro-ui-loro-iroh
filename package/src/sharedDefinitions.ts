@@ -7,7 +7,7 @@ import type { StandardSchema } from "./StandardSchema";
  *
  * @example
  * ```ts
- * const board = createSharedDocument({ note: sharedText() });
+ * const board = createSharedDocument("board", { note: sharedText() });
  * ```
  */
 export const sharedText = (): TextDefinition => ({ kind: "TEXT" });
@@ -19,7 +19,7 @@ export const sharedText = (): TextDefinition => ({ kind: "TEXT" });
  *
  * @example
  * ```ts
- * const board = createSharedDocument({ cards: sharedMap(z.object({ x: z.number(), y: z.number() })) });
+ * const board = createSharedDocument("board", { cards: sharedMap(z.object({ x: z.number(), y: z.number() })) });
  * ```
  */
 export const sharedMap = <TValue extends Json>(

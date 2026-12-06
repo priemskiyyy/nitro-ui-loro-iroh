@@ -20,8 +20,7 @@ import { z } from "zod";
 
 import { CARD } from "schemas/CARD";
 
-// The documents a test opens find each other through service discovery and link over iroh, as two phones would. They
-// would link to the demo too, in another app on this device or on a phone nearby, so close it before running these.
+// The documents a test opens find each other through service discovery and link over iroh, as two phones would.
 
 /** How long two documents in this app take to find each other, link and catch up, at most, in milliseconds. */
 const LINK_TIMEOUT = 10_000;
@@ -36,6 +35,17 @@ const LOOSE_CARD = z.object({ label: z.string() });
 
 const CACTUS = { x: 0.5, y: 0.5, z: 1, label: "🌵", hue: 120 };
 
+/** Sets this run's documents apart from the ones earlier runs saved, and from the demo's. */
+const RUN = Date.now().toString(36);
+
+let namedCount = 0;
+
+/** A name no other document has, so that a test's documents link to each other and to nothing else. */
+const freshName = () => {
+  namedCount += 1;
+  return `test-${RUN}-${namedCount.toString()}`;
+};
+
 /** The documents a test joined, left after it, even if it failed. */
 let joined: { leave: () => void }[] = [];
 
@@ -46,8 +56,11 @@ afterEach(() => {
   joined = [];
 });
 
-const join = <TDefinitions extends Definitions>(definitions: TDefinitions) => {
-  const document = createSharedDocument(definitions);
+const join = <TDefinitions extends Definitions>(
+  name: string,
+  definitions: TDefinitions
+) => {
+  const document = createSharedDocument(name, definitions);
   document.join();
   joined.push(document);
   return document;
@@ -64,8 +77,9 @@ describe("createSharedDocument", () => {
   it(
     "links two documents on the same network",
     async () => {
-      const first = join(NOTE);
-      const second = join(NOTE);
+      const name = freshName();
+      const first = join(name, NOTE);
+      const second = join(name, NOTE);
 
       await waitFor(
         () => {
@@ -81,8 +95,9 @@ describe("createSharedDocument", () => {
   it(
     "brings a text edit from one document to the other",
     async () => {
-      const first = join(NOTE);
-      const second = join(NOTE);
+      const name = freshName();
+      const first = join(name, NOTE);
+      const second = join(name, NOTE);
 
       first.note.edit(0, 0, "Hello 👋");
 
@@ -99,8 +114,9 @@ describe("createSharedDocument", () => {
   it(
     "drops an entry another phone wrote that doesn't match the schema, and keeps the rest",
     async () => {
-      const loose = join({ cards: sharedMap(LOOSE_CARD) });
-      const strict = join({ cards: sharedMap(CARD) });
+      const name = freshName();
+      const loose = join(name, { cards: sharedMap(LOOSE_CARD) });
+      const strict = join(name, { cards: sharedMap(CARD) });
 
       const cactus = loose.cards.add(CACTUS);
       loose.cards.add({ label: "not a card" });
@@ -115,11 +131,27 @@ describe("createSharedDocument", () => {
     LINKING_TEST_TIMEOUT
   );
 
+  it("refuses a name that wouldn't fit a Bonjour record", () => {
+    expect(() => createSharedDocument("two words", NOTE)).toThrow();
+  });
+
+  it("picks up what it saved when it joins again, with no other phone around", () => {
+    const name = freshName();
+    const first = join(name, NOTE);
+    first.note.edit(0, 0, "kept 🌵");
+    first.leave();
+
+    const second = join(name, NOTE);
+
+    expect(second.note.get()).toBe("kept 🌵");
+  });
+
   it(
     "merges what two documents wrote while one was offline, once it's back",
     async () => {
-      const first = join(NOTE);
-      const second = join(NOTE);
+      const name = freshName();
+      const first = join(name, NOTE);
+      const second = join(name, NOTE);
       first.note.edit(0, 0, "shared");
       await waitFor(
         () => {
@@ -148,7 +180,7 @@ describe("createSharedDocument", () => {
 
 describe("SharedTextInput", () => {
   it("shows an edit made in code, not only what's typed into it", async () => {
-    const document = join(NOTE);
+    const document = join(freshName(), NOTE);
     const ref = createRef<TextInputRef>();
     await render(<SharedTextInput ref={ref} text={document.note} />);
 
@@ -162,8 +194,9 @@ describe("SharedTextInput", () => {
   it(
     "keeps the cursor by the character it was by when another phone types before it",
     async () => {
-      const first = join(NOTE);
-      const second = join(NOTE);
+      const name = freshName();
+      const first = join(name, NOTE);
+      const second = join(name, NOTE);
       const ref = createRef<TextInputRef>();
       await render(<SharedTextInput ref={ref} text={second.note} />);
       first.note.edit(0, 0, "world");

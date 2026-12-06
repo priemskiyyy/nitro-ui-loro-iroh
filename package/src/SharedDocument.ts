@@ -24,14 +24,15 @@ export type SharedDocument<TDefinitions extends Definitions> = {
   [TName in keyof TDefinitions]: HandleOf<TDefinitions[TName]>;
 } & {
   /**
-   * Opens the document and shares it on the local network, unless it's open already: phones with it open find each
-   * other through Bonjour on iOS and network service discovery on Android, and link directly over iroh, with no
-   * relay and no server. On iOS, the first time asks for the local network.
+   * Opens the document as this phone last saved it, and shares it on the local network, unless it's open already:
+   * phones with a document of the same name open find each other through Bonjour on iOS and network service discovery
+   * on Android, and link directly over iroh, with no relay and no server. On iOS, the first time asks for the local
+   * network.
    */
   join: () => void;
   /**
-   * Closes every link, tells the other phones at once, and forgets the document here. Joining again starts empty and
-   * catches up from the phones still holding it.
+   * Saves the document, closes every link and tells the other phones at once. Joining again picks up from what was
+   * saved, and catches up on what the other phones wrote meanwhile.
    */
   leave: () => void;
   network: SharedNetwork;
