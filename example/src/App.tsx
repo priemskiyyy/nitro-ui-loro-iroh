@@ -1,5 +1,6 @@
 import type React from "react";
 import { useEffect } from "react";
+import { useSharedEffect } from "nitro-ui-loro-iroh";
 import { useKeyboardInset, useSafeAreaInsets, View } from "nitro-ui-renderer";
 
 import Board from "components/Board";
@@ -7,6 +8,7 @@ import NoteEditor from "components/NoteEditor";
 import StatusBar from "components/StatusBar";
 import { BOARD_DOCUMENT } from "constants/BOARD_DOCUMENT";
 import { COLORS } from "constants/COLORS";
+import { echoProbes } from "utils/echoProbes";
 
 const App: React.FunctionComponent = () => {
   const insets = useSafeAreaInsets();
@@ -16,6 +18,8 @@ const App: React.FunctionComponent = () => {
     BOARD_DOCUMENT.join();
     return BOARD_DOCUMENT.leave;
   }, []);
+
+  useSharedEffect(BOARD_DOCUMENT.probes, echoProbes);
 
   return (
     <View

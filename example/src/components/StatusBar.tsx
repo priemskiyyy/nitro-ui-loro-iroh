@@ -1,7 +1,9 @@
 import type React from "react";
+import { useState } from "react";
 import { type Network, useShared } from "nitro-ui-loro-iroh";
 import { Text, View } from "nitro-ui-renderer";
 
+import MeasureButton from "components/MeasureButton";
 import OnlineSwitch from "components/OnlineSwitch";
 import { BOARD_DOCUMENT } from "constants/BOARD_DOCUMENT";
 import { COLORS } from "constants/COLORS";
@@ -10,6 +12,7 @@ import { assertUnreachable } from "utils/assertUnreachable";
 const StatusBar: React.FunctionComponent = () => {
   const network = useShared(BOARD_DOCUMENT.network);
   const isOnline = network.status !== "OFFLINE";
+  const [measurement, setMeasurement] = useState<string | null>(null);
 
   return (
     <View layout={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -30,7 +33,13 @@ const StatusBar: React.FunctionComponent = () => {
             {statusText(network)}
           </Text>
         </View>
+        {measurement === null ? null : (
+          <Text fontSize={12} color={COLORS.INK_SOFT}>
+            {measurement}
+          </Text>
+        )}
       </View>
+      <MeasureButton onMeasured={setMeasurement} />
       <OnlineSwitch
         isOnline={isOnline}
         onChange={BOARD_DOCUMENT.network.setOnline}
