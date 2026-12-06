@@ -2,28 +2,35 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::fs;
 use std::io;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, IdleTimeout, QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
-use loro::LoroDoc;
+use loro::{ExportMode, LoroDoc};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::sleep;
 
 use crate::document::Replica;
 use crate::link;
 
-/// The protocol peers speak, which an endpoint accepts and no other.
-pub(crate) const ALPN: &[u8] = b"nitro-ui-loro-iroh/1";
+/// The protocol peers speak, before the room's name: an endpoint accepts its own room's and no other.
+const ALPN_PREFIX: &str = "nitro-ui-loro-iroh/1/";
 
 /// How often a link that has nothing to send pings, and how long one that hears nothing lives. Short, so that a phone
 /// put into airplane mode shows as gone within seconds, and its edits merge as soon as a new link comes up.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long after a change the document is saved, so that a burst of edits, a drag's or a merge's, is written once,
+/// and an app that's killed loses at most this much.
+const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// How long closing waits for the runtime's tasks to stop.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -83,6 +90,8 @@ pub(crate) struct Shared {
     /// The network's replica, which links merge remote edits into and send from.
     pub(crate) doc: LoroDoc,
     pub(crate) endpoint: Endpoint,
+    /// The room's protocol, the only one the endpoint accepts and dials with.
+    pub(crate) alpn: Vec<u8>,
     /// Counts the document's changes, local and remote, so that each link wakes to send what its peer lacks.
     pub(crate) changes: watch::Sender<u64>,
     /// Counts links coming and going, so that a dialer knows when to dial again.
@@ -200,6 +209,8 @@ pub(crate) struct Peer {
     replica: Mutex<Replica>,
     /// A task for each remote peer, which keeps a link to it up.
     dialers: Mutex<HashMap<EndpointId, Dialer>>,
+    /// Where the document is saved, if anywhere.
+    path: Option<PathBuf>,
 }
 
 struct Dialer {
@@ -209,16 +220,29 @@ struct Dialer {
 }
 
 impl Peer {
-    pub(crate) fn new(listener: Listener) -> io::Result<Self> {
+    pub(crate) fn new(room: &str, path: Option<PathBuf>, listener: Listener) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("loro-iroh")
             .enable_all()
             .build()?;
-        let endpoint = runtime.block_on(bind())?;
+        let alpn = format!("{ALPN_PREFIX}{room}").into_bytes();
+        let endpoint = runtime.block_on(bind(alpn.clone()))?;
+        let doc = LoroDoc::new();
+        if let Some(path) = &path {
+            if let Some(folder) = path.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            // A saved document that doesn't parse is lost already. Starting empty at least opens, and the other
+            // phones fill it back in.
+            if let Ok(saved) = fs::read(path) {
+                let _ = doc.import(&saved);
+            }
+        }
         let shared = Arc::new(Shared {
-            doc: LoroDoc::new(),
+            doc,
             endpoint,
+            alpn,
             changes: watch::channel(0).0,
             links_changed: watch::channel(0).0,
             online: watch::channel(true).0,
@@ -233,11 +257,15 @@ impl Peer {
         runtime.spawn(merge_local_updates(Arc::clone(&shared), receiver));
         runtime.spawn(link::accept(Arc::clone(&shared)));
         runtime.spawn(watch_addresses(Arc::clone(&shared)));
+        if let Some(path) = &path {
+            runtime.spawn(save_changes(Arc::clone(&shared), path.clone()));
+        }
         Ok(Self {
             runtime,
             shared,
             replica: Mutex::new(replica),
             dialers: Mutex::default(),
+            path,
         })
     }
 
@@ -331,24 +359,29 @@ impl Peer {
         lock(&self.shared.links).len()
     }
 
-    /// Closes every link, telling the other peers at once rather than leaving them to time out, then stops the
-    /// runtime. The listener isn't called once this returns.
+    /// Closes every link, telling the other peers at once rather than leaving them to time out, stops the runtime and
+    /// saves the document a last time. The listener isn't called once this returns.
     pub(crate) fn close(self) {
         let Self {
             runtime,
             shared,
             replica,
             dialers,
+            path,
         } = self;
         runtime.block_on(shared.endpoint.close());
+        lock(&replica).merge_into(&shared.doc);
         drop(replica);
         drop(dialers);
-        drop(shared);
+        // Stopped first, so that the saving task isn't writing the same file.
         runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
+        if let Some(path) = path {
+            let _ = save(&shared, &path);
+        }
     }
 }
 
-async fn bind() -> io::Result<Endpoint> {
+async fn bind(alpn: Vec<u8>) -> io::Result<Endpoint> {
     let idle_timeout = IdleTimeout::try_from(IDLE_TIMEOUT).map_err(io::Error::other)?;
     let transport = QuicTransportConfig::builder()
         .keep_alive_interval(KEEP_ALIVE_INTERVAL)
@@ -357,7 +390,7 @@ async fn bind() -> io::Result<Endpoint> {
     // The minimal preset sets only the TLS provider: no relays and no address lookup, so nothing leaves the local
     // network.
     Endpoint::builder(presets::Minimal)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![alpn])
         .transport_config(transport)
         .bind()
         .await
@@ -369,6 +402,28 @@ async fn merge_local_updates(shared: Arc<Shared>, mut receiver: mpsc::UnboundedR
     while let Some(update) = receiver.recv().await {
         shared.merge_local(&update);
     }
+}
+
+/// Saves the document a moment after each change, local or remote. A save that fails is tried again at the next.
+async fn save_changes(shared: Arc<Shared>, path: PathBuf) {
+    let mut changes = shared.changes.subscribe();
+    while changes.changed().await.is_ok() {
+        sleep(SAVE_DELAY).await;
+        changes.borrow_and_update();
+        // ponytail: written on the runtime's thread, not a blocking one: a board's snapshot is kilobytes. A document
+        // of megabytes would want `spawn_blocking`.
+        let _ = save(&shared, &path);
+    }
+}
+
+/// Writes a snapshot beside `path` and renames it over, so a crash mid-write leaves the last snapshot whole.
+fn save(shared: &Shared, path: &Path) -> io::Result<()> {
+    let snapshot = shared.doc.export(ExportMode::Snapshot).map_err(io::Error::other)?;
+    // Named after the peer, so two peers saving at one path, as two documents with one name in an app do, never
+    // write into the same file.
+    let temporary = path.with_extension(format!("{}.tmp", shared.endpoint.id()));
+    fs::write(&temporary, snapshot)?;
+    fs::rename(&temporary, path)
 }
 
 /// Tells the listener whenever the endpoint's addresses change, as they do when a phone joins another network.

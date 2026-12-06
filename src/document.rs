@@ -114,6 +114,14 @@ impl Replica {
         true
     }
 
+    /// Merges every edit made here into the network's replica now, rather than when the queue of local updates reaches
+    /// them, so that a last save has them all.
+    pub(crate) fn merge_into(&self, network: &LoroDoc) {
+        if let Ok(updates) = self.doc.export(ExportMode::updates(&network.oplog_vv())) {
+            let _ = network.import(&updates);
+        }
+    }
+
     /// Brings in what the network's replica has that this one lacks, and describes the result as JSON: `values`, every
     /// root container's value by name, and `splices`, for each text that changed, the splices that turned its old text
     /// into the new one. The values come as other phones wrote them, so the UI checks them.

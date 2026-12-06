@@ -18,17 +18,35 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The containers these tests use, as an app would name them: a text and a map.
 const NOTE: &str = "note";
+/// The room these tests' peers are in, unless a test is about rooms.
+const ROOM: &str = "contract";
 const CARDS: &str = "cards";
 
 /// A peer that destroys itself, so that a failing assertion doesn't leave its endpoint open.
 struct Peer(*mut LoroIrohPeer);
 
 impl Peer {
+    /// A peer in the room every test shares, with nothing saved: tests link their peers by hand, so other tests'
+    /// peers never find them.
     fn new() -> Self {
-        // SAFETY: the listener ignores its context and is safe to call from any thread.
-        let pointer = unsafe { loro_iroh_peer_create(Some(ignore), ptr::null_mut()) };
-        assert!(!pointer.is_null(), "the endpoint bound");
-        Self(pointer)
+        Self::open(ROOM, "").expect("the endpoint bound")
+    }
+
+    /// A peer in `room` that saves its document at `path`, or nowhere if it's empty.
+    fn open(room: &str, path: &str) -> Option<Self> {
+        // SAFETY: each pointer and length describe a string, and the listener ignores its context and is safe to
+        // call from any thread.
+        let pointer = unsafe {
+            loro_iroh_peer_create(
+                room.as_ptr(),
+                room.len(),
+                path.as_ptr(),
+                path.len(),
+                Some(ignore),
+                ptr::null_mut(),
+            )
+        };
+        (!pointer.is_null()).then(|| Self(pointer))
     }
 
     fn id(&self) -> String {
@@ -497,4 +515,83 @@ fn an_edit_crosses_loopback_in_well_under_a_millisecond() {
         times[times.len() / 2],
         times[times.len() * 95 / 100]
     );
+}
+
+/// A file in a folder of the test's own, which the folder's removal cleans up.
+struct SavedDocument {
+    folder: std::path::PathBuf,
+}
+
+impl SavedDocument {
+    fn new(test: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("loro-iroh-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Self { folder }
+    }
+
+    fn path(&self) -> String {
+        self.folder.join("document.loro").to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for SavedDocument {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn peers_in_different_rooms_do_not_link() {
+    let first = Peer::open("kitchen", "").unwrap();
+    let second = Peer::open("garden", "").unwrap();
+    first.hear_of(&second);
+    second.hear_of(&first);
+
+    std::thread::sleep(Duration::from_secs(3));
+
+    assert_eq!(first.link_count(), 0);
+    assert_eq!(second.link_count(), 0);
+}
+
+#[test]
+fn a_room_name_that_is_not_letters_digits_and_dashes_is_refused() {
+    assert!(Peer::open("", "").is_none());
+    assert!(Peer::open("two words", "").is_none());
+    assert!(Peer::open("slash/ed", "").is_none());
+    assert!(Peer::open(&"a".repeat(64), "").is_none());
+    assert!(Peer::open(&"a".repeat(63), "").is_some());
+}
+
+#[test]
+fn a_peer_starts_with_what_the_last_one_saved_at_its_path() {
+    let saved = SavedDocument::new("closed");
+    let first = Peer::open(ROOM, &saved.path()).unwrap();
+    assert!(first.splice(0, 0, "kept 🌵"));
+    drop(first);
+
+    let second = Peer::open(ROOM, &saved.path()).unwrap();
+
+    assert_eq!(second.note(), "kept 🌵");
+}
+
+#[test]
+fn a_peer_saves_while_it_runs_so_an_app_that_is_killed_keeps_its_edits() {
+    let saved = SavedDocument::new("running");
+    let first = Peer::open(ROOM, &saved.path()).unwrap();
+    assert!(first.splice(0, 0, "kept"));
+
+    wait_until("the edit is saved", || {
+        Peer::open(ROOM, &saved.path()).is_some_and(|second| second.note() == "kept")
+    });
+}
+
+#[test]
+fn a_peer_whose_saved_document_does_not_parse_starts_empty() {
+    let saved = SavedDocument::new("broken");
+    std::fs::write(saved.path(), b"not a loro document").unwrap();
+
+    let peer = Peer::open(ROOM, &saved.path()).unwrap();
+
+    assert_eq!(peer.note(), "");
 }

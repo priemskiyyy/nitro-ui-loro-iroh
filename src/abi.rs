@@ -6,6 +6,7 @@
 
 use std::ffi::c_void;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::ptr;
 use std::slice;
 use std::str::FromStr;
@@ -18,6 +19,9 @@ pub use crate::peer::{LoroIrohEvent, LoroIrohListener};
 
 /// The most addresses a peer may be given at once. An advertisement holds a handful.
 const MAX_REMOTE_ADDRESSES: usize = 16;
+
+/// The longest a room's name may be: a DNS label's limit, which keeps it well inside a TXT record and an ALPN.
+const MAX_ROOM_LENGTH: usize = 63;
 
 /// A document, the endpoint that shares it, and its links. C sees it only through a pointer.
 pub struct LoroIrohPeer(Peer);
@@ -61,24 +65,41 @@ pub unsafe extern "C" fn loro_iroh_android_initialize(vm: *mut c_void, context: 
     unsafe { ndk_context::initialize_android_context(vm, context) };
 }
 
-/// Creates a peer with an empty document, listening on the local network, and linked to no one yet. `listener` is
-/// called with `context` from the peer's own threads whenever a remote edit changes the document, a link comes up or
-/// goes down, or the endpoint's addresses change. Returns null if the endpoint can't bind a socket.
+/// Creates a peer in the room `room`, listening on the local network, and linked to no one yet. Peers link only to
+/// peers in the same room, which service discovery advertises too. `path`, unless it's empty, is a file the document
+/// is loaded from now and saved to a moment after each change and on destroy; a file that doesn't parse is replaced.
+/// `listener` is called with `context` from the peer's own threads whenever a remote edit changes the document, a link
+/// comes up or goes down, or the endpoint's addresses change. Returns null if the room's name isn't 1 to 63 ASCII
+/// letters, digits and dashes, a string isn't UTF-8, or the endpoint can't bind a socket.
 ///
 /// # Safety
 ///
-/// `listener`, if given, must be safe to call with `context` from any thread, from several at once, until
-/// `loro_iroh_peer_destroy` returns, and must not call `loro_iroh_peer_destroy` itself. Destroy the peer with
-/// `loro_iroh_peer_destroy`.
+/// `room` must point to `room_length` bytes and `path` to `path_length`, unless the length is 0. `listener`, if given,
+/// must be safe to call with `context` from any thread, from several at once, until `loro_iroh_peer_destroy` returns,
+/// and must not call `loro_iroh_peer_destroy` itself. Destroy the peer with `loro_iroh_peer_destroy`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn loro_iroh_peer_create(
+    room: *const u8,
+    room_length: usize,
+    path: *const u8,
+    path_length: usize,
     listener: Option<LoroIrohListener>,
     context: *mut c_void,
 ) -> *mut LoroIrohPeer {
+    // SAFETY: the caller promises each pointer points to its length in bytes.
+    let (Some(room), Some(path)) = (unsafe { str_or_none(room, room_length) }, unsafe {
+        str_or_none(path, path_length)
+    }) else {
+        return ptr::null_mut();
+    };
+    if !is_room_name(room) {
+        return ptr::null_mut();
+    }
+    let path = (!path.is_empty()).then(|| PathBuf::from(path));
     // SAFETY: the caller promises the listener may be called with the context from any thread until the peer is
     // destroyed.
     let listener = unsafe { Listener::new(listener.unwrap_or(ignore), context) };
-    match Peer::new(listener) {
+    match Peer::new(room, path, listener) {
         Ok(peer) => Box::into_raw(Box::new(LoroIrohPeer(peer))),
         Err(_) => ptr::null_mut(),
     }
@@ -344,6 +365,10 @@ pub unsafe extern "C" fn loro_iroh_string_free(string: LoroIrohString) {
     // SAFETY: the caller promises the bytes came from `LoroIrohString::new`, which leaked a boxed slice of this
     // length.
     drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(string.data, string.length)) });
+}
+
+fn is_room_name(room: &str) -> bool {
+    (1..=MAX_ROOM_LENGTH).contains(&room.len()) && room.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 fn parse_remote(id: &str, addresses: &str) -> Option<EndpointAddr> {

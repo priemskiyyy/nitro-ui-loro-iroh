@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
-use crate::peer::{ALPN, Shared};
+use crate::peer::Shared;
 use crate::wire::{self, Frame};
 
 /// How long a dial may take before it's given up and tried again. A handshake on a local network takes milliseconds.
@@ -70,7 +70,7 @@ pub(crate) async fn keep_linked(shared: Arc<Shared>, mut address: watch::Receive
             }
         }
         let target = address.borrow_and_update().clone();
-        let Ok(Ok(connection)) = timeout(DIAL_TIMEOUT, shared.endpoint.connect(target, ALPN)).await else {
+        let Ok(Ok(connection)) = timeout(DIAL_TIMEOUT, shared.endpoint.connect(target, &shared.alpn)).await else {
             sleep(REDIAL_DELAY).await;
             continue;
         };

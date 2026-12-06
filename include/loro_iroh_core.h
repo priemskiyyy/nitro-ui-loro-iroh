@@ -43,10 +43,14 @@ typedef struct LoroIrohString {
 void loro_iroh_android_initialize(void *_Nonnull vm, void *_Nonnull context);
 #endif
 
-/// Creates a peer with an empty document, listening on the local network, and linked to no one yet. The listener is
-/// called with the context from the peer's own threads, and must not destroy the peer. Returns NULL if the endpoint
-/// can't bind a socket.
-LoroIrohPeer *_Nullable loro_iroh_peer_create(LoroIrohListener _Nullable listener, void *_Nullable context);
+/// Creates a peer in the room `room`, listening on the local network, and linked to no one yet: it links only to peers
+/// in the same room. Unless `path` is empty, the document is loaded from that file, and saved there a moment after
+/// each change and on destroy. The listener is called with the context from the peer's own threads, and must not
+/// destroy the peer. Returns NULL if the room's name isn't 1 to 63 ASCII letters, digits and dashes, a string isn't
+/// UTF-8, or the endpoint can't bind a socket.
+LoroIrohPeer *_Nullable loro_iroh_peer_create(const uint8_t *_Nullable room, size_t room_length,
+                                              const uint8_t *_Nullable path, size_t path_length,
+                                              LoroIrohListener _Nullable listener, void *_Nullable context);
 
 /// Closes every link, telling the peers at the other end at once, and destroys the peer. The listener isn't called
 /// once this returns.
