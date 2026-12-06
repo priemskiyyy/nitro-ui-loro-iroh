@@ -8,9 +8,17 @@ final class Peer {
   /// Retained for as long as Rust may call the listener, which is until the peer is destroyed.
   private let listener: Unmanaged<PeerListener>
 
-  init(listener: PeerListener) throws {
+  /// A peer in `room` that saves its document at `path`.
+  init(room: String, path: String, listener: PeerListener) throws {
     let retained = Unmanaged.passRetained(listener)
-    guard let pointer = loro_iroh_peer_create(PeerListener.trampoline, retained.toOpaque()) else {
+    let created = Self.withBytes(of: room) { roomBytes in
+      Self.withBytes(of: path) { pathBytes in
+        loro_iroh_peer_create(
+          roomBytes.baseAddress, roomBytes.count, pathBytes.baseAddress, pathBytes.count, PeerListener.trampoline,
+          retained.toOpaque())
+      }
+    }
+    guard let pointer = created else {
       retained.release()
       throw RuntimeError("The peer couldn't open a socket on the local network.")
     }
@@ -61,8 +69,8 @@ final class Peer {
     guard let pointer else {
       return false
     }
-    return withBytes(of: name) { nameBytes in
-      withBytes(of: text) { textBytes in
+    return Self.withBytes(of: name) { nameBytes in
+      Self.withBytes(of: text) { textBytes in
         loro_iroh_peer_splice_text(
           pointer, nameBytes.baseAddress, nameBytes.count, index, deleteCount, textBytes.baseAddress, textBytes.count)
       }
@@ -73,8 +81,8 @@ final class Peer {
     guard let pointer else {
       return ""
     }
-    return withBytes(of: name) { nameBytes in
-      withBytes(of: value) { valueBytes in
+    return Self.withBytes(of: name) { nameBytes in
+      Self.withBytes(of: value) { valueBytes in
         loro_iroh_peer_add_entry(
           pointer, nameBytes.baseAddress, nameBytes.count, valueBytes.baseAddress, valueBytes.count
         ).consumed()
@@ -86,9 +94,9 @@ final class Peer {
     guard let pointer else {
       return false
     }
-    return withBytes(of: name) { nameBytes in
-      withBytes(of: key) { keyBytes in
-        withBytes(of: value) { valueBytes in
+    return Self.withBytes(of: name) { nameBytes in
+      Self.withBytes(of: key) { keyBytes in
+        Self.withBytes(of: value) { valueBytes in
           loro_iroh_peer_set_entry(
             pointer, nameBytes.baseAddress, nameBytes.count, keyBytes.baseAddress, keyBytes.count,
             valueBytes.baseAddress, valueBytes.count)
@@ -101,8 +109,8 @@ final class Peer {
     guard let pointer else {
       return false
     }
-    return withBytes(of: name) { nameBytes in
-      withBytes(of: key) { keyBytes in
+    return Self.withBytes(of: name) { nameBytes in
+      Self.withBytes(of: key) { keyBytes in
         loro_iroh_peer_delete_entry(pointer, nameBytes.baseAddress, nameBytes.count, keyBytes.baseAddress, keyBytes.count)
       }
     }
@@ -126,8 +134,8 @@ final class Peer {
     guard let pointer else {
       return false
     }
-    return withBytes(of: id) { idBytes in
-      withBytes(of: addresses) { addressBytes in
+    return Self.withBytes(of: id) { idBytes in
+      Self.withBytes(of: addresses) { addressBytes in
         loro_iroh_peer_add_remote(
           pointer, idBytes.baseAddress, idBytes.count, addressBytes.baseAddress, addressBytes.count)
       }
@@ -145,7 +153,7 @@ final class Peer {
   }
 
   /// Hands Rust a string's UTF-8 bytes, which it copies before returning.
-  private func withBytes<Result>(of text: String, _ body: (UnsafeBufferPointer<UInt8>) -> Result) -> Result {
+  private static func withBytes<Result>(of text: String, _ body: (UnsafeBufferPointer<UInt8>) -> Result) -> Result {
     var text = text
     return text.withUTF8(body)
   }

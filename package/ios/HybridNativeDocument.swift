@@ -8,15 +8,21 @@ internal import UIKit
 /// after it's closed. The peer's own threads do the networking and the merging, and only tell this object about it.
 final class HybridNativeDocument: HybridNativeDocumentSpec {
   private var peer: Peer?
+  private let name: String
   private let onChange: any Callback<Change, Void>
   private let advertiser = ServiceAdvertiser()
   private var browser: ServiceBrowser?
   private var foregroundObserver: (any NSObjectProtocol)?
 
-  init(onChange: any Callback<Change, Void>) throws {
+  init(name: String, onChange: any Callback<Change, Void>) throws {
+    self.name = name
     self.onChange = onChange
     let listener = PeerListener()
-    let peer = try Peer(listener: listener)
+    // Application Support is backed up and kept across updates, and it isn't shown to the user as Documents is.
+    let folder = try FileManager.default.url(
+      for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    let path = folder.appendingPathComponent("SharedDocuments/\(name).loro").path
+    let peer = try Peer(room: name, path: path, listener: listener)
     self.peer = peer
     try super.init()
     listener.onEvent = { [weak self] event in self?.hear(event) }
@@ -132,13 +138,13 @@ final class HybridNativeDocument: HybridNativeDocumentSpec {
     #else
       let addresses = peer.addresses
     #endif
-    advertiser.advertise(id: peer.id, port: peer.port, addresses: addresses)
+    advertiser.advertise(room: name, id: peer.id, port: peer.port, addresses: addresses)
   }
 
   /// Starts browsing for other phones, replacing a browser that may have stopped while the app was away.
   private func browse() {
     browser?.stop()
-    browser = ServiceBrowser { [weak self] id, addresses in
+    browser = ServiceBrowser(room: name) { [weak self] id, addresses in
       _ = self?.peer?.addRemote(id: id, addresses: addresses)
     }
   }

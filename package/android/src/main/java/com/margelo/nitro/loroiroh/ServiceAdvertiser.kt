@@ -14,12 +14,13 @@ internal class ServiceAdvertiser(private val nsd: NsdManager) {
    * Advertises the peer, replacing what was advertised before. The service is named after the start of the id, which
    * Android renames should another phone have taken it.
    */
-  fun advertise(id: String, port: Int, addresses: String) {
+  fun advertise(room: String, id: String, port: Int, addresses: String) {
     stop()
     val info = NsdServiceInfo()
     info.serviceName = id.take(16)
     info.serviceType = BonjourService.TYPE
     info.port = port
+    info.setAttribute(BonjourService.ROOM_KEY, room)
     info.setAttribute(BonjourService.ID_KEY, id)
     info.setAttribute(BonjourService.ADDRESSES_KEY, addresses)
     val listener =

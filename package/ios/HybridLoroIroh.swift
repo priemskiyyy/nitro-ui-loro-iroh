@@ -4,9 +4,9 @@ internal import UIKit
 
 /// Opens shared documents. NitroUI calls it on the main thread, where JavaScript runs and UIKit lives.
 final class HybridLoroIroh: HybridLoroIrohSpec {
-  static func open(onChange: any Callback<Change, Void>) throws -> any HybridNativeDocumentSpec {
+  static func open(name: String, onChange: any Callback<Change, Void>) throws -> any HybridNativeDocumentSpec {
     dispatchPrecondition(condition: .onQueue(.main))
-    return try HybridNativeDocument(onChange: onChange)
+    return try HybridNativeDocument(name: name, onChange: onChange)
   }
 
   static func select(input: any HybridTextInputSpec, start: Double, end: Double) throws {

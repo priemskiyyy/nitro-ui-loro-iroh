@@ -1,6 +1,7 @@
 package com.margelo.nitro.loroiroh
 
 import android.net.nsd.NsdManager
+import java.io.File
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.Lifecycle
@@ -15,7 +16,8 @@ import com.margelo.nitro.renderer.AndroidHost
  * and is never used after it's closed. The peer's own threads do the networking and the merging, and only tell this
  * object about it.
  */
-class HybridNativeDocument(private val onChange: Callback<(change: Change) -> Unit>) : HybridNativeDocumentSpec() {
+class HybridNativeDocument(private val name: String, private val onChange: Callback<(change: Change) -> Unit>) :
+  HybridNativeDocumentSpec() {
   private val main = Handler(Looper.getMainLooper())
   private val context = AndroidHost.activity.applicationContext
   private val nsd = context.getSystemService(NsdManager::class.java)
@@ -29,7 +31,13 @@ class HybridNativeDocument(private val onChange: Callback<(change: Change) -> Un
   private val foreground = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) wake() }
 
   /** The Rust peer's handle, 0 once closed. Created last, since its threads may call `hear` straight away. */
-  private var peer = PeerCore.create(PeerListener(::hear), context)
+  private var peer =
+    PeerCore.create(
+      name.utf8(),
+      File(context.filesDir, "SharedDocuments/$name.loro").path.utf8(),
+      PeerListener(::hear),
+      context,
+    )
 
   init {
     checkMainThread()
@@ -107,14 +115,14 @@ class HybridNativeDocument(private val onChange: Callback<(change: Change) -> Un
   private fun advertise() {
     if (peer == 0L) return
     val addresses = PeerCore.addresses(peer).toString(Charsets.UTF_8)
-    advertiser.advertise(getId(), PeerCore.port(peer), addresses)
+    advertiser.advertise(name, getId(), PeerCore.port(peer), addresses)
   }
 
   /** Starts browsing for other phones, replacing a browser that may have stopped while the app was away. */
   private fun browse() {
     browser?.stop()
     browser =
-      ServiceBrowser(nsd) { id, addresses ->
+      ServiceBrowser(nsd, name) { id, addresses ->
         if (peer != 0L) PeerCore.addRemote(peer, id.utf8(), addresses.utf8())
       }
   }

@@ -10,8 +10,10 @@ final class ServiceAdvertiser: @unchecked Sendable {
 
   /// Advertises the peer, replacing what was advertised before. The service is named after the start of the id,
   /// which Bonjour renames should another phone have taken it.
-  func advertise(id: String, port: UInt16, addresses: String) {
-    let record = Self.txtRecord([(BonjourService.idKey, id), (BonjourService.addressesKey, addresses)])
+  func advertise(room: String, id: String, port: UInt16, addresses: String) {
+    let record = Self.txtRecord([
+      (BonjourService.roomKey, room), (BonjourService.idKey, id), (BonjourService.addressesKey, addresses),
+    ])
     let name = String(id.prefix(16))
     queue.async { [self] in
       deallocate()

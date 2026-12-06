@@ -6,12 +6,16 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * Browses for other peers with network service discovery, and passes on each one's id and addresses from its TXT
- * record, on the main thread, where the peer is used. Discovery finds a service by name only, and Android looks
+ * Browses for other peers in a room with network service discovery, and passes on each one's id and addresses from
+ * its TXT record, on the main thread, where the peer is used. Discovery finds a service by name only, and Android looks
  * services up one at a time, so found services wait in line for theirs. A phone whose addresses change advertises
  * again, which discovery reports as a service lost and found. The peer itself is found too, and Rust ignores it.
  */
-internal class ServiceBrowser(private val nsd: NsdManager, private val onFound: (id: String, addresses: String) -> Unit) {
+internal class ServiceBrowser(
+  private val nsd: NsdManager,
+  private val room: String,
+  private val onFound: (id: String, addresses: String) -> Unit,
+) {
   private val main = Handler(Looper.getMainLooper())
 
   /** The names of the services found and not lost since. */
@@ -74,9 +78,11 @@ internal class ServiceBrowser(private val nsd: NsdManager, private val onFound: 
         override fun onServiceResolved(resolved: NsdServiceInfo) {
           main.post {
             isResolving = false
-            val id = resolved.attributes[BonjourService.ID_KEY]?.toString(Charsets.UTF_8)
-            val addresses = resolved.attributes[BonjourService.ADDRESSES_KEY]?.toString(Charsets.UTF_8)
-            if (!isStopped && id != null && addresses != null) onFound(id, addresses)
+            val attributes = resolved.attributes.mapValues { it.value?.toString(Charsets.UTF_8) }
+            val id = attributes[BonjourService.ID_KEY]
+            val addresses = attributes[BonjourService.ADDRESSES_KEY]
+            val isInRoom = attributes[BonjourService.ROOM_KEY] == room
+            if (!isStopped && isInRoom && id != null && addresses != null) onFound(id, addresses)
             resolveNext()
           }
         }

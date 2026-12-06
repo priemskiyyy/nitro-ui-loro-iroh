@@ -8,9 +8,9 @@ import com.margelo.nitro.renderer.NativeView
 /** Opens shared documents. NitroUI calls it on the main thread, where JavaScript calls modules and views live. */
 class HybridLoroIroh : HybridLoroIrohSpec() {
   companion object : HybridLoroIrohSpec.Companion {
-    override fun open(onChange: Callback<(change: Change) -> Unit>): HybridNativeDocumentSpec {
+    override fun open(name: String, onChange: Callback<(change: Change) -> Unit>): HybridNativeDocumentSpec {
       checkMainThread()
-      return HybridNativeDocument(onChange)
+      return HybridNativeDocument(name, onChange)
     }
 
     override fun select(input: HybridTextInputSpec, start: Double, end: Double) {

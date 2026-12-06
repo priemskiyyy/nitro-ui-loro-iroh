@@ -98,7 +98,8 @@ jbyteArray arrayOf(JNIEnv *env, LoroIrohString string) {
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_com_margelo_nitro_loroiroh_PeerCore_create(JNIEnv *env, jclass, jobject listener,
+JNIEXPORT jlong JNICALL Java_com_margelo_nitro_loroiroh_PeerCore_create(JNIEnv *env, jclass, jbyteArray room,
+                                                                         jbyteArray path, jobject listener,
                                                                          jobject appContext) {
   JavaVM *vm = nullptr;
   if (env->GetJavaVM(&vm) != JNI_OK) {
@@ -114,7 +115,10 @@ JNIEXPORT jlong JNICALL Java_com_margelo_nitro_loroiroh_PeerCore_create(JNIEnv *
     return 0;
   }
   auto *context = new Listener{vm, env->NewGlobalRef(listener), hear};
-  LoroIrohPeer *peer = loro_iroh_peer_create(deliver, context);
+  const std::vector<uint8_t> roomBytes = bytesOf(env, room);
+  const std::vector<uint8_t> pathBytes = bytesOf(env, path);
+  LoroIrohPeer *peer =
+      loro_iroh_peer_create(roomBytes.data(), roomBytes.size(), pathBytes.data(), pathBytes.size(), deliver, context);
   if (peer == nullptr) {
     env->DeleteGlobalRef(context->object);
     delete context;

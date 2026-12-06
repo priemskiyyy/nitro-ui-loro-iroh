@@ -7,8 +7,11 @@ import android.content.Context
  * read, 0 if it couldn't be created. Strings cross as UTF-8 bytes, which the C functions take and return.
  */
 internal object PeerCore {
-  /** The first call also hands Rust `context`, the app's, which iroh reads the network's settings through. */
-  @JvmStatic external fun create(listener: PeerListener, context: Context): Long
+  /**
+   * A peer in `room` that saves its document at `path`. The first call also hands Rust `context`, the app's, which
+   * iroh reads the network's settings through.
+   */
+  @JvmStatic external fun create(room: ByteArray, path: ByteArray, listener: PeerListener, context: Context): Long
 
   @JvmStatic external fun destroy(peer: Long)
 
