@@ -125,6 +125,8 @@ impl Replica {
     /// Brings in what the network's replica has that this one lacks, and describes the result as JSON: `values`, every
     /// root container's value by name, and `splices`, for each text that changed, the splices that turned its old text
     /// into the new one. The values come as other phones wrote them, so the UI checks them.
+    // ponytail: every pull describes the whole document, which a board and a note keep to kilobytes. A document of
+    // megabytes would want only the roots an import touched, from its events' targets.
     pub(crate) fn pull(&self, network: &LoroDoc) -> Result<String, LoroError> {
         if self.doc.oplog_vv().includes_vv(&network.oplog_vv()) {
             let pulled = json!({ "values": self.doc.get_deep_value().to_json_value(), "splices": {} });
