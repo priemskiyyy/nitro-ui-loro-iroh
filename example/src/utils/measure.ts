@@ -47,10 +47,10 @@ const echoOf = async (key: string) => {
 
 /** Milliseconds from adding a probe here to seeing another phone's echo of it. */
 const roundTrip = async () => {
-  const start = Date.now();
+  const start = performance.now();
   const key = sendProbe();
   await echoOf(key);
-  return Date.now() - start;
+  return performance.now() - start;
 };
 
 /** Milliseconds from coming back online, with an edit made while offline, to seeing another phone's echo of it. */
@@ -59,10 +59,10 @@ const reconnect = async () => {
   network.setOnline(false);
   await sleep(OFFLINE_PAUSE);
   const key = sendProbe();
-  const start = Date.now();
+  const start = performance.now();
   network.setOnline(true);
   await echoOf(key);
-  return Date.now() - start;
+  return performance.now() - start;
 };
 
 /** Runs `step` `count` times, one after another, since each must have the network to itself. */
@@ -87,11 +87,11 @@ const percentile = (samples: number[], share: number) => {
   );
 };
 
-/** A line of milliseconds: median, 95th percentile and the slowest. */
-const summarize = (samples: number[]) =>
-  [0.5, 0.95, 1]
-    .map((share) => percentile(samples, share).toFixed(0))
-    .join(" / ");
+/** The median, the 95th percentile and the slowest, in milliseconds to `digits` decimals. */
+const summarize = (samples: number[], digits: number) => {
+  const at = (share: number) => percentile(samples, share).toFixed(digits);
+  return `${at(0.5)} ms median · ${at(0.95)} p95 · ${at(1)} max`;
+};
 
 /**
  * Times what the post reports, with another phone linked: an edit's way to the other phone, as half a round trip of
@@ -103,5 +103,8 @@ export const measure = async () => {
     (trip) => trip / 2
   );
   const reconnects = await repeat(RECONNECTS, reconnect, PROBE_PAUSE);
-  return `ms, median / p95 / max · edit → other phone ${summarize(halves)} · offline → merged ${summarize(reconnects)}`;
+  return [
+    `Edit → other phone: ${summarize(halves, 1)}`,
+    `Offline → merged: ${summarize(reconnects, 0)}`,
+  ].join("\n");
 };
