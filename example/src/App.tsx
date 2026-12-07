@@ -1,7 +1,12 @@
 import type React from "react";
 import { useEffect } from "react";
 import { useSharedEffect } from "nitro-ui-loro-iroh";
-import { useKeyboardInset, useSafeAreaInsets, View } from "nitro-ui-renderer";
+import {
+  Keyboard,
+  useKeyboardInset,
+  useSafeAreaInsets,
+  View,
+} from "nitro-ui-renderer";
 
 import Board from "components/Board";
 import NoteEditor from "components/NoteEditor";
@@ -21,6 +26,12 @@ const App: React.FunctionComponent = () => {
 
   useSharedEffect(BOARD_DOCUMENT.probes, echoProbes);
 
+  // The note is multiline, so its return key starts a new line rather than closing the keyboard: a tap on the board
+  // closes it.
+  const handleBoardTap = () => {
+    void Keyboard.dismiss();
+  };
+
   return (
     <View
       layout={{
@@ -33,7 +44,7 @@ const App: React.FunctionComponent = () => {
       style={{ background: COLORS.BACKGROUND }}
     >
       <StatusBar />
-      <Board />
+      <Board onTap={handleBoardTap} />
       <NoteEditor />
     </View>
   );

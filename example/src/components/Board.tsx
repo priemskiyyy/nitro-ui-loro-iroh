@@ -8,12 +8,19 @@ import CardView from "components/CardView";
 import { BOARD_DOCUMENT } from "constants/BOARD_DOCUMENT";
 import { CARD_LABELS, CARD_SIZE } from "constants/BOARD";
 import { COLORS } from "constants/COLORS";
+import { useTapGesture } from "hooks/useTapGesture";
 import { topZ } from "utils/topZ";
 
+type BoardProps = {
+  /** A tap on the board that a card or the add button doesn't take. */
+  onTap: () => void;
+};
+
 // Cards sit in a track a card smaller than the board, so a card at 100% still fits, whatever the screen's size.
-const Board: React.FunctionComponent = () => {
+const Board: React.FunctionComponent<BoardProps> = ({ onTap }) => {
   const cards = useShared(BOARD_DOCUMENT.cards);
   const track = useRef<ViewRef>(null);
+  const tap = useTapGesture(onTap);
   // Drawn bottom to top, so the card with the highest z is on top.
   const ids = Object.keys(cards).toSorted(
     (first, second) => (cards[first]?.z ?? 0) - (cards[second]?.z ?? 0)
@@ -43,6 +50,7 @@ const Board: React.FunctionComponent = () => {
         cornerRadius: 24,
         borderColor: COLORS.LINE,
       }}
+      gestureRecognizers={tap}
     >
       <View
         ref={track}
