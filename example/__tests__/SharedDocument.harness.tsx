@@ -15,7 +15,8 @@ import {
   sharedMap,
   sharedText,
 } from "nitro-ui-loro-iroh";
-import type { TextInputRef } from "nitro-ui-renderer";
+import { Platform } from "nitro-ui-core";
+import { TextInput, type TextInputRef } from "nitro-ui-renderer";
 import { z } from "zod";
 
 import { CARD } from "schemas/CARD";
@@ -223,4 +224,106 @@ describe("SharedTextInput", () => {
     },
     LINKING_TEST_TIMEOUT
   );
+  it(
+    "keeps the cursor by the character it was by in a multiline input, which takes edits in place",
+    async () => {
+      const name = freshName();
+      const first = join(name, NOTE);
+      const second = join(name, NOTE);
+      const ref = createRef<TextInputRef>();
+      await render(<SharedTextInput ref={ref} text={second.note} multiline />);
+      first.note.edit(0, 0, "world");
+      await waitFor(
+        () => {
+          expect(fieldOf(ref).text).toBe("world");
+        },
+        { timeout: LINK_TIMEOUT }
+      );
+      LoroIroh.select(fieldOf(ref), 5, 5);
+
+      first.note.edit(5, 0, "!");
+      first.note.edit(0, 0, "hello ");
+
+      await waitFor(
+        () => {
+          expect(fieldOf(ref).text).toBe("hello world!");
+          expect(fieldOf(ref).selectedTextRange).toEqual({
+            start: 11,
+            end: 11,
+          });
+        },
+        { timeout: LINK_TIMEOUT }
+      );
+    },
+    LINKING_TEST_TIMEOUT
+  );
+});
+
+/** Runs a test on one platform only, and skips it on the other. */
+const itOn = (
+  platform: typeof Platform.OS,
+  name: string,
+  fn: () => Promise<void>
+) => {
+  if (Platform.OS === platform) {
+    it(name, fn);
+  } else {
+    it.skip(name, fn);
+  }
+};
+
+// Android's text inputs are given another phone's edit as a whole new text, once the keyboard composes nothing.
+
+describe("LoroIroh.replace", () => {
+  itOn(
+    "ios",
+    "replaces text in a multiline input in place, and selects where it's told",
+    async () => {
+      const ref = createRef<TextInputRef>();
+      await render(<TextInput ref={ref} defaultValue="world" multiline />);
+      const field = fieldOf(ref);
+
+      // Text inserted right at the cursor goes after it, where UIKit's own replace would move the cursor past it.
+      expect(LoroIroh.replace(field, 5, 0, "!", 5, 5)).toBe(true);
+      expect(LoroIroh.replace(field, 0, 0, "hello ", 11, 11)).toBe(true);
+
+      expect(field.text).toBe("hello world!");
+      expect(field.selectedTextRange).toEqual({ start: 11, end: 11 });
+    }
+  );
+
+  it("leaves a single-line input to be given the whole text", async () => {
+    const ref = createRef<TextInputRef>();
+    await render(<TextInput ref={ref} defaultValue="world" />);
+    const field = fieldOf(ref);
+
+    expect(LoroIroh.replace(field, 0, 0, "hello ", 6, 6)).toBe(false);
+
+    expect(field.text).toBe("world");
+  });
+
+  itOn(
+    "android",
+    "leaves a multiline input on Android to be given the whole text",
+    async () => {
+      const ref = createRef<TextInputRef>();
+      await render(<TextInput ref={ref} defaultValue="world" multiline />);
+      const field = fieldOf(ref);
+
+      expect(LoroIroh.replace(field, 0, 0, "hello ", 6, 6)).toBe(false);
+
+      expect(field.text).toBe("world");
+    }
+  );
+
+  itOn("ios", "refuses offsets outside the text", async () => {
+    const ref = createRef<TextInputRef>();
+    await render(<TextInput ref={ref} defaultValue="world" multiline />);
+    const field = fieldOf(ref);
+
+    expect(() => LoroIroh.replace(field, 6, 0, "!", 7, 7)).toThrow();
+    expect(() => LoroIroh.replace(field, 0, 0, "!", 0, 7)).toThrow();
+
+    expect(field.text).toBe("world");
+  });
 });
