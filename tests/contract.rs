@@ -549,3 +549,120 @@ fn positions_count_utf16_code_units() {
     assert!(!peer.splice(5, 0, "x"), "nothing past the end");
     assert_eq!(peer.note(), "a👋c");
 }
+
+#[test]
+#[ignore = "a measurement, not a check: cargo test --release -- --ignored --nocapture"]
+fn an_edit_crosses_loopback_in_well_under_a_millisecond() {
+    let (first, second) = linked_pair();
+    let mut times: Vec<Duration> = (0..200)
+        .map(|count| {
+            let text = format!("{count} ");
+            let expected = first.note() + &text;
+            assert!(first.splice(first.note().encode_utf16().count(), 0, &text));
+            wait_until("the edit arrives", || second.note() == expected)
+        })
+        .collect();
+    times.sort();
+    println!(
+        "edit to arrival over loopback: median {:?}, 95th percentile {:?}",
+        times[times.len() / 2],
+        times[times.len() * 95 / 100]
+    );
+}
+
+/// A file in a folder of the test's own, which the folder's removal cleans up.
+struct SavedDocument {
+    folder: std::path::PathBuf,
+}
+
+impl SavedDocument {
+    fn new(test: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("loro-iroh-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Self { folder }
+    }
+
+    fn path(&self) -> String {
+        self.folder.join("document.loro").to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for SavedDocument {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn peers_in_different_rooms_do_not_link() {
+    let first = Peer::open("kitchen", "").unwrap();
+    let second = Peer::open("garden", "").unwrap();
+    first.hear_of(&second);
+    second.hear_of(&first);
+
+    std::thread::sleep(Duration::from_secs(3));
+
+    assert_eq!(first.link_count(), 0);
+    assert_eq!(second.link_count(), 0);
+}
+
+#[test]
+fn a_room_name_that_is_not_letters_digits_and_dashes_is_refused() {
+    assert!(Peer::open("", "").is_none());
+    assert!(Peer::open("two words", "").is_none());
+    assert!(Peer::open("slash/ed", "").is_none());
+    assert!(Peer::open(&"a".repeat(64), "").is_none());
+    assert!(Peer::open(&"a".repeat(63), "").is_some());
+}
+
+#[test]
+fn a_peer_starts_with_what_the_last_one_saved_at_its_path() {
+    let saved = SavedDocument::new("closed");
+    let first = Peer::open(ROOM, &saved.path()).unwrap();
+    assert!(first.splice(0, 0, "kept 🌵"));
+    drop(first);
+
+    let second = Peer::open(ROOM, &saved.path()).unwrap();
+
+    assert_eq!(second.note(), "kept 🌵");
+}
+
+#[test]
+fn a_peer_saves_while_it_runs_so_an_app_that_is_killed_keeps_its_edits() {
+    let saved = SavedDocument::new("running");
+    let first = Peer::open(ROOM, &saved.path()).unwrap();
+    assert!(first.splice(0, 0, "kept"));
+
+    wait_until("the edit is saved", || {
+        Peer::open(ROOM, &saved.path()).is_some_and(|second| second.note() == "kept")
+    });
+}
+
+#[test]
+fn a_peer_whose_saved_document_does_not_parse_starts_empty() {
+    let saved = SavedDocument::new("broken");
+    std::fs::write(saved.path(), b"not a loro document").unwrap();
+
+    let peer = Peer::open(ROOM, &saved.path()).unwrap();
+
+    assert_eq!(peer.note(), "");
+}
+
+#[test]
+#[ignore = "a measurement, not a check: cargo test --release -- --ignored --nocapture"]
+fn a_minute_of_dragging_saves_in_well_under_a_hundred_kilobytes() {
+    let saved = SavedDocument::new("dragging");
+    let peer = Peer::open(ROOM, &saved.path()).unwrap();
+    let key = peer.add_entry(r#"{"x":0.5,"y":0.5,"z":1,"label":"🌵","hue":120}"#);
+    // A move for each frame of a minute at 60 Hz, as a drag writes them. Loro keeps every one.
+    for step in 0..3600_u16 {
+        let shift = f64::from(step) / 10_000.0;
+        let card = json!({ "x": 0.1 + shift, "y": 0.9 - shift, "z": 1, "label": "🌵", "hue": 120 });
+        assert!(peer.set_entry(&key, &card.to_string()));
+    }
+    drop(peer);
+    let bytes = std::fs::metadata(saved.path()).unwrap().len();
+    println!("a minute of dragging a card, saved: {} KB", bytes / 1000);
+    assert!(bytes < 100_000);
+}
