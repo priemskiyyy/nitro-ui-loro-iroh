@@ -99,8 +99,8 @@ The same Rust core, built as a static library for each ABI and linked into Nitro
 Release builds.
 
 - **Size.** The Rust core built alone as a stripped shared library, which is roughly what an app gains: 4.3 MB on iOS arm64 (2.6 MB compressed) and 5.9 MB on Android arm64 (3.2 MB). The static libraries in the package are bigger, as the linker hasn't dropped what's unused yet.
-- **Edit to the other phone**, as half a round trip of the demo's probes, each phone's JavaScript taking the edit in included: 1 ms median, 2 ms at the 95th percentile, between two simulators on one Mac. That's the code's share; the radio's is the rest. **On an iPhone 17 and a Galaxy A14 on the same Wi-Fi: still to measure.**
-- **Offline to merged**, from coming back online with an edit made offline to seeing the other phone's echo of it: 8 to 22 ms between simulators. **On the phones, after airplane mode: still to measure.**
+- **Edit to the other phone**, as half a round trip of the demo's probes, each phone's JavaScript taking the edit in included: 1 ms median, 2 ms at the 95th percentile, between two simulators on one Mac. That's the code's share; the radio's is the rest. Between an iPhone 17 and a Galaxy A14 on home Wi-Fi, the Galaxy on 2.4 GHz with a weak signal: 19 to 24 ms median over three runs of 30, and 49 to 134 ms at the 95th percentile.
+- **Offline to merged**, from coming back online with an edit made offline to seeing the other phone's echo of it: 8 to 22 ms between simulators, and 156 to 166 ms median between the phones, over three runs of five with the demo's offline switch. Airplane mode, which takes the Wi-Fi down too, is still to measure.
 
 ## The demo
 
