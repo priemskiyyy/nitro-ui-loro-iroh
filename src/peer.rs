@@ -265,7 +265,10 @@ impl Peer {
         runtime.spawn(link::accept(Arc::clone(&shared)));
         runtime.spawn(watch_addresses(Arc::clone(&shared)));
         if let Some(path) = &path {
-            runtime.spawn(save_changes(Arc::clone(&shared), path.clone()));
+            // Subscribed here, not in the task: a receiver counts what was sent before it as seen, and an edit made
+            // before the task first ran would wait for another to be saved.
+            let changes = shared.changes.subscribe();
+            runtime.spawn(save_changes(Arc::clone(&shared), path.clone(), changes));
         }
         Ok(Self {
             runtime,
@@ -414,8 +417,7 @@ async fn merge_local_updates(shared: Arc<Shared>, mut receiver: mpsc::UnboundedR
 }
 
 /// Saves the document a moment after each change, local or remote. A save that fails is tried again at the next.
-async fn save_changes(shared: Arc<Shared>, path: PathBuf) {
-    let mut changes = shared.changes.subscribe();
+async fn save_changes(shared: Arc<Shared>, path: PathBuf, mut changes: watch::Receiver<u64>) {
     while changes.changed().await.is_ok() {
         sleep(SAVE_DELAY).await;
         changes.borrow_and_update();
