@@ -24,5 +24,18 @@ class HybridLoroIroh : HybridLoroIrohSpec() {
       }
       editor.setSelection(start.toInt(), end.toInt())
     }
+
+    /** On Android, another phone's edit reaches a text input as a whole new text, once the keyboard composes nothing. */
+    override fun replace(
+      input: HybridTextInputSpec,
+      index: Double,
+      deleteCount: Double,
+      text: String,
+      selectionStart: Double,
+      selectionEnd: Double,
+    ): Boolean {
+      checkMainThread()
+      return false
+    }
   }
 }

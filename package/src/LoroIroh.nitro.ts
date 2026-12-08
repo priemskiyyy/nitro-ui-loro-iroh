@@ -25,6 +25,23 @@ export declare class LoroIroh extends HybridObject {
    * phone's edit lands before it. NitroUI's `setText` keeps the cursor's offset, not its place in the text.
    */
   static select(input: TextInput, start: number, end: number): void;
+
+  /**
+   * Replaces `deleteCount` UTF-16 code units at `index` with `text` in a multiline text input, in place, as another
+   * phone's edit lands, and selects `selectionStart` to `selectionEnd` in the new text. On iOS the keyboard hears of it
+   * as of its own edits, so it drops what it had pending: given a whole new text, it applies a pending autocorrection
+   * to the word being typed. False where the input can't, a single-line one or any on Android, and it's given the
+   * whole text instead. False too, with nothing replaced, if the keyboard typed the keys it was holding as it heard:
+   * those go out first.
+   */
+  static replace(
+    input: TextInput,
+    index: number,
+    deleteCount: number,
+    text: string,
+    selectionStart: number,
+    selectionEnd: number
+  ): boolean;
 }
 
 export * from "#nitro/LoroIroh";
