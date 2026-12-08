@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -47,7 +48,8 @@ const MAX_ADVERTISED_LENGTH: usize = 249;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoroIrohEvent {
-    /// Another peer's edits changed the document.
+    /// Another peer's edits changed the document. Told once, the listener isn't told again until the document is
+    /// pulled, so a burst of edits costs the UI one pull rather than one for each frame that brought them.
     Document = 0,
     /// A link to another peer came up or went down.
     Links = 1,
@@ -98,6 +100,8 @@ pub(crate) struct Shared {
     pub(crate) links_changed: watch::Sender<u64>,
     /// Whether the peer may link at all: off, it neither dials nor accepts, as if the phone were in airplane mode.
     pub(crate) online: watch::Sender<bool>,
+    /// Whether the listener was told of remote edits that haven't been pulled yet.
+    is_pull_due: AtomicBool,
     links: Mutex<HashMap<EndpointId, Link>>,
     listener: Listener,
 }
@@ -134,7 +138,9 @@ impl Shared {
             return Ok(());
         }
         self.changed();
-        self.listener.tell(LoroIrohEvent::Document);
+        if !self.is_pull_due.swap(true, Ordering::SeqCst) {
+            self.listener.tell(LoroIrohEvent::Document);
+        }
         Ok(())
     }
 
@@ -246,6 +252,7 @@ impl Peer {
             changes: watch::channel(0).0,
             links_changed: watch::channel(0).0,
             online: watch::channel(true).0,
+            is_pull_due: AtomicBool::new(false),
             links: Mutex::default(),
             listener,
         });
@@ -280,6 +287,8 @@ impl Peer {
 
     /// Brings remote edits into the UI's replica, and describes it as JSON.
     pub(crate) fn pull(&self) -> Result<String, loro::LoroError> {
+        // Cleared before the network's replica is read, so that an import this pull misses tells the listener again.
+        self.shared.is_pull_due.store(false, Ordering::SeqCst);
         self.replica().pull(&self.shared.doc)
     }
 

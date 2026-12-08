@@ -19,7 +19,8 @@ typedef struct LoroIrohPeer LoroIrohPeer;
 
 /// What a listener hears about.
 typedef enum LoroIrohEvent {
-  /// Another peer's edits changed the document.
+  /// Another peer's edits changed the document. Told once, the listener isn't told again until the document is
+  /// pulled, so a burst of edits costs the UI one pull rather than one for each frame that brought them.
   LORO_IROH_EVENT_DOCUMENT = 0,
   /// A link to another peer came up or went down.
   LORO_IROH_EVENT_LINKS = 1,

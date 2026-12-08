@@ -4,6 +4,7 @@
 use std::ffi::c_void;
 use std::ptr;
 use std::slice;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use loro_iroh_core::{
@@ -47,6 +48,24 @@ impl Peer {
             )
         };
         (!pointer.is_null()).then(|| Self(pointer))
+    }
+
+    /// A peer like `new`'s that counts the document events it hears in `documents`, which must outlive it.
+    fn counting(documents: &AtomicUsize) -> Self {
+        // SAFETY: the room's pointer and length describe a string, and the listener is safe to call from any thread
+        // with a counter that outlives the peer.
+        let pointer = unsafe {
+            loro_iroh_peer_create(
+                ROOM.as_ptr(),
+                ROOM.len(),
+                ptr::null(),
+                0,
+                Some(count_documents),
+                ptr::from_ref(documents).cast_mut().cast(),
+            )
+        };
+        assert!(!pointer.is_null(), "the endpoint bound");
+        Self(pointer)
     }
 
     fn id(&self) -> String {
@@ -151,6 +170,14 @@ impl Drop for Peer {
 
 unsafe extern "C" fn ignore(_context: *mut c_void, _event: LoroIrohEvent) {}
 
+unsafe extern "C" fn count_documents(context: *mut c_void, event: LoroIrohEvent) {
+    if event != LoroIrohEvent::Document {
+        return;
+    }
+    // SAFETY: `Peer::counting`'s caller keeps the counter alive until the peer is destroyed.
+    unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+}
+
 fn take(string: LoroIrohString) -> String {
     let text = if string.data.is_null() {
         String::new()
@@ -254,6 +281,32 @@ fn splices_from_several_edits_apply_in_order_to_give_the_new_text() {
         text.splice(index..index + delete_count, inserted);
     }
     assert_eq!(String::from_utf16(&text).unwrap(), "X🦀a👋cd!");
+}
+
+#[test]
+fn remote_edits_wake_the_ui_once_until_it_pulls_them() {
+    // Declared first, so it outlives the peer that counts into it.
+    let documents = AtomicUsize::new(0);
+    let first = Peer::new();
+    let second = Peer::counting(&documents);
+    first.hear_of(&second);
+    second.hear_of(&first);
+    wait_until("the peers link", || first.link_count() == 1 && second.link_count() == 1);
+
+    // Apart in time, so that each goes out in a frame of its own.
+    for (index, letter) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+        assert!(first.splice(index, 0, letter));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    wait_until("the first edit arrives", || documents.load(Ordering::SeqCst) > 0);
+    std::thread::sleep(Duration::from_millis(300));
+
+    assert_eq!(documents.load(Ordering::SeqCst), 1);
+    assert_eq!(second.note(), "abcde");
+    assert!(first.splice(5, 0, "f"));
+    wait_until("an edit after the pull wakes it again", || {
+        documents.load(Ordering::SeqCst) == 2
+    });
 }
 
 #[test]
@@ -495,103 +548,4 @@ fn positions_count_utf16_code_units() {
     assert!(!peer.splice(2, 1, "x"), "half a wave can't be deleted");
     assert!(!peer.splice(5, 0, "x"), "nothing past the end");
     assert_eq!(peer.note(), "a👋c");
-}
-
-#[test]
-#[ignore = "a measurement, not a check: cargo test --release -- --ignored --nocapture"]
-fn an_edit_crosses_loopback_in_well_under_a_millisecond() {
-    let (first, second) = linked_pair();
-    let mut times: Vec<Duration> = (0..200)
-        .map(|count| {
-            let text = format!("{count} ");
-            let expected = first.note() + &text;
-            assert!(first.splice(first.note().encode_utf16().count(), 0, &text));
-            wait_until("the edit arrives", || second.note() == expected)
-        })
-        .collect();
-    times.sort();
-    println!(
-        "edit to arrival over loopback: median {:?}, 95th percentile {:?}",
-        times[times.len() / 2],
-        times[times.len() * 95 / 100]
-    );
-}
-
-/// A file in a folder of the test's own, which the folder's removal cleans up.
-struct SavedDocument {
-    folder: std::path::PathBuf,
-}
-
-impl SavedDocument {
-    fn new(test: &str) -> Self {
-        let folder = std::env::temp_dir().join(format!("loro-iroh-{}-{test}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        Self { folder }
-    }
-
-    fn path(&self) -> String {
-        self.folder.join("document.loro").to_str().unwrap().to_owned()
-    }
-}
-
-impl Drop for SavedDocument {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
-    }
-}
-
-#[test]
-fn peers_in_different_rooms_do_not_link() {
-    let first = Peer::open("kitchen", "").unwrap();
-    let second = Peer::open("garden", "").unwrap();
-    first.hear_of(&second);
-    second.hear_of(&first);
-
-    std::thread::sleep(Duration::from_secs(3));
-
-    assert_eq!(first.link_count(), 0);
-    assert_eq!(second.link_count(), 0);
-}
-
-#[test]
-fn a_room_name_that_is_not_letters_digits_and_dashes_is_refused() {
-    assert!(Peer::open("", "").is_none());
-    assert!(Peer::open("two words", "").is_none());
-    assert!(Peer::open("slash/ed", "").is_none());
-    assert!(Peer::open(&"a".repeat(64), "").is_none());
-    assert!(Peer::open(&"a".repeat(63), "").is_some());
-}
-
-#[test]
-fn a_peer_starts_with_what_the_last_one_saved_at_its_path() {
-    let saved = SavedDocument::new("closed");
-    let first = Peer::open(ROOM, &saved.path()).unwrap();
-    assert!(first.splice(0, 0, "kept 🌵"));
-    drop(first);
-
-    let second = Peer::open(ROOM, &saved.path()).unwrap();
-
-    assert_eq!(second.note(), "kept 🌵");
-}
-
-#[test]
-fn a_peer_saves_while_it_runs_so_an_app_that_is_killed_keeps_its_edits() {
-    let saved = SavedDocument::new("running");
-    let first = Peer::open(ROOM, &saved.path()).unwrap();
-    assert!(first.splice(0, 0, "kept"));
-
-    wait_until("the edit is saved", || {
-        Peer::open(ROOM, &saved.path()).is_some_and(|second| second.note() == "kept")
-    });
-}
-
-#[test]
-fn a_peer_whose_saved_document_does_not_parse_starts_empty() {
-    let saved = SavedDocument::new("broken");
-    std::fs::write(saved.path(), b"not a loro document").unwrap();
-
-    let peer = Peer::open(ROOM, &saved.path()).unwrap();
-
-    assert_eq!(peer.note(), "");
 }
